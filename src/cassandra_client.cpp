@@ -167,8 +167,9 @@ void CassandraClient::Connect() {
         const char* message;
         size_t message_length;
         cass_future_error_message(connect_future, &message, &message_length);
+        std::string error_message(message, message_length);
         cass_future_free(connect_future);
-        throw ConnectionException("Failed to connect to Cassandra: %s", std::string(message, message_length));
+        throw ConnectionException("Failed to connect to Cassandra: %s", error_message);
     }
     
     cass_future_free(connect_future);
