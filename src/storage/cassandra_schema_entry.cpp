@@ -3,6 +3,7 @@
 #include "cassandra_catalog.hpp"
 #include "../include/cassandra_client.hpp"
 #include "cassandra_types.hpp"
+#include "../include/cassandra_duckdb_compat.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -149,8 +150,13 @@ unique_ptr<CassandraTableEntry> CassandraSchemaEntry::LoadTable(const string &ta
     
     auto table_ref = CassandraTableRef{keyspace_ref.keyspace_name, table_name};
     CreateTableInfo table_info;
+#if CASSANDRA_DUCKDB_V2
+    table_info.SetTableName(CASS_IDENT(table_name));
+    table_info.SetSchema(CASS_IDENT(keyspace_ref.keyspace_name));
+#else
     table_info.table = table_name;
     table_info.schema = keyspace_ref.keyspace_name;
+#endif
     
     // Get REAL columns from Cassandra dynamically - use shared connection for ATTACH
     string schema_query = "SELECT * FROM \"" + StringUtil::Replace(keyspace_ref.keyspace_name, "\"", "\"\"") + "\".\"" +
@@ -237,7 +243,7 @@ unique_ptr<CassandraTableEntry> CassandraSchemaEntry::LoadTable(const string &ta
                     break;
             }
             
-            table_info.columns.AddColumn(ColumnDefinition(col_name, duckdb_type));
+            table_info.columns.AddColumn(ColumnDefinition(CASS_IDENT(col_name), duckdb_type));
         }
     } catch (...) {
         if (result) {
@@ -267,7 +273,8 @@ static bool SameColumns(TableCatalogEntry &a, TableCatalogEntry &b) {
     for (idx_t i = 0; i < a_columns.LogicalColumnCount(); i++) {
         auto &a_column = a_columns.GetColumn(LogicalIndex(i));
         auto &b_column = b_columns.GetColumn(LogicalIndex(i));
-        if (a_column.Name() != b_column.Name() || a_column.Type() != b_column.Type()) {
+        // Compare names as strings: DuckDB 2.0 Identifier equality ignores case
+        if (CassName(a_column.Name()) != CassName(b_column.Name()) || a_column.Type() != b_column.Type()) {
             return false;
         }
     }
@@ -276,10 +283,11 @@ static bool SameColumns(TableCatalogEntry &a, TableCatalogEntry &b) {
 
 optional_ptr<CatalogEntry> CassandraSchemaEntry::StoreTable(unique_ptr<CassandraTableEntry> table_entry) {
     lock_guard<mutex> guard(tables_lock);
-    auto it = tables.find(table_entry->name);
+    auto table_name = CassName(table_entry->name);
+    auto it = tables.find(table_name);
     if (it == tables.end()) {
         auto entry = table_entry.get();
-        tables[table_entry->name] = std::move(table_entry);
+        tables[table_name] = std::move(table_entry);
         return entry;
     }
     if (SameColumns(*it->second, *table_entry)) {

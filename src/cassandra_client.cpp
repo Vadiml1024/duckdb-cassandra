@@ -1,5 +1,6 @@
 #include "cassandra_client.hpp"
 #include "cassandra_types.hpp"
+#include "cassandra_duckdb_compat.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/parser/constraint.hpp"
 #include <cassandra.h>
@@ -390,7 +391,7 @@ void CassandraClient::GetTableInfo(const string &keyspace_name,
         // Convert to DuckDB ColumnList
         for (const auto& col : columns) {
             auto duckdb_type = col.GetDuckDBType();
-            auto column_def = ColumnDefinition(col.column_name, duckdb_type);
+            auto column_def = ColumnDefinition(CASS_IDENT(col.column_name), duckdb_type);
             res_columns.AddColumn(std::move(column_def));
         }
         

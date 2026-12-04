@@ -2,6 +2,7 @@
 #include "cassandra_client.hpp"
 #include "cassandra_utils.hpp"
 #include "cassandra_types.hpp"
+#include "cassandra_duckdb_compat.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/shared_ptr.hpp"
@@ -30,7 +31,7 @@ struct CassandraScanGlobalState : public GlobalTableFunctionState {
 };
 
 static unique_ptr<FunctionData> CassandraScanBind(ClientContext &context, TableFunctionBindInput &input,
-                                                  vector<LogicalType> &return_types, vector<string> &names) {
+                                                  vector<LogicalType> &return_types, CassNameList &names) {
     auto bind_data = make_uniq<CassandraScanBindData>();
     
     if (input.inputs.empty()) {
@@ -53,7 +54,7 @@ static unique_ptr<FunctionData> CassandraScanBind(ClientContext &context, TableF
     
     // Parse named parameters
     for (auto &kv : input.named_parameters) {
-        auto lower_key = StringUtil::Lower(kv.first);
+        auto lower_key = StringUtil::Lower(kv.first.c_str());
         if (lower_key == "contact_points" || lower_key == "host") {
             bind_data->config.contact_points = StringValue::Get(kv.second);
         } else if (lower_key == "port") {
@@ -135,7 +136,7 @@ static unique_ptr<FunctionData> CassandraScanBind(ClientContext &context, TableF
                 CassValueType column_type = cass_result_column_type(result, i);
                 
                 string col_name(column_name, name_length);
-                names.push_back(col_name);
+                names.emplace_back(col_name);
                 
                 // Map types properly - use CORRECT types for binding
                 LogicalType duckdb_type;
@@ -264,7 +265,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
     auto &gstate = data.global_state->Cast<CassandraScanGlobalState>();
     
     if (gstate.finished || !gstate.result_iterator) {
-        output.SetCardinality(0);
+        CassSetCardinality(output, 0);
         return;
     }
     
@@ -282,70 +283,70 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
             // Handle NULL values first  
             bool is_null = cass_value_is_null(value);
             if (is_null) {
-                FlatVector::Validity(vector).SetInvalid(row_count);  // Direct call like DuckDB internals
+                FlatVector::SetNull(vector, row_count, true);
                 
                 // Store appropriate default values even for NULLs (required by DuckDB)
                 LogicalType expected_type = vector.GetType();
                 switch (expected_type.id()) {
                     case LogicalTypeId::UUID: {
-                        auto data_ptr = FlatVector::GetData<hugeint_t>(vector);
+                        auto data_ptr = CassFlatData<hugeint_t>(vector);
                         data_ptr[row_count] = hugeint_t(0);
                         break;
                     }
                     case LogicalTypeId::TIMESTAMP_TZ: {
-                        auto data_ptr = FlatVector::GetData<timestamp_t>(vector);
+                        auto data_ptr = CassFlatData<timestamp_t>(vector);
                         data_ptr[row_count] = timestamp_t(0);
                         break;
                     }
                     case LogicalTypeId::DOUBLE: {
-                        auto data_ptr = FlatVector::GetData<double>(vector);
+                        auto data_ptr = CassFlatData<double>(vector);
                         data_ptr[row_count] = 0.0;
                         break;
                     }
                     case LogicalTypeId::INTEGER: {
-                        auto data_ptr = FlatVector::GetData<int32_t>(vector);
+                        auto data_ptr = CassFlatData<int32_t>(vector);
                         data_ptr[row_count] = 0;
                         break;
                     }
                     case LogicalTypeId::BIGINT: {
-                        auto data_ptr = FlatVector::GetData<int64_t>(vector);
+                        auto data_ptr = CassFlatData<int64_t>(vector);
                         data_ptr[row_count] = 0;
                         break;
                     }
                     case LogicalTypeId::BOOLEAN: {
-                        auto data_ptr = FlatVector::GetData<bool>(vector);
+                        auto data_ptr = CassFlatData<bool>(vector);
                         data_ptr[row_count] = false;
                         break;
                     }
                     case LogicalTypeId::FLOAT: {
-                        auto data_ptr = FlatVector::GetData<float>(vector);
+                        auto data_ptr = CassFlatData<float>(vector);
                         data_ptr[row_count] = 0.0f;
                         break;
                     }
                     case LogicalTypeId::SMALLINT: {
-                        auto data_ptr = FlatVector::GetData<int16_t>(vector);
+                        auto data_ptr = CassFlatData<int16_t>(vector);
                         data_ptr[row_count] = 0;
                         break;
                     }
                     case LogicalTypeId::TINYINT: {
-                        auto data_ptr = FlatVector::GetData<int8_t>(vector);
+                        auto data_ptr = CassFlatData<int8_t>(vector);
                         data_ptr[row_count] = 0;
                         break;
                     }
                     case LogicalTypeId::DATE: {
-                        auto data_ptr = FlatVector::GetData<date_t>(vector);
+                        auto data_ptr = CassFlatData<date_t>(vector);
                         data_ptr[row_count] = date_t(0);
                         break;
                     }
                     case LogicalTypeId::TIME: {
-                        auto data_ptr = FlatVector::GetData<dtime_t>(vector);
+                        auto data_ptr = CassFlatData<dtime_t>(vector);
                         data_ptr[row_count] = dtime_t(0);
                         break;
                     }
                     case LogicalTypeId::BLOB:
                     case LogicalTypeId::VARCHAR:
                     default: {
-                        auto data_ptr = FlatVector::GetData<string_t>(vector);
+                        auto data_ptr = CassFlatData<string_t>(vector);
                         data_ptr[row_count] = StringVector::AddString(vector, "", 0);
                         break;
                     }
@@ -358,7 +359,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
             
             switch (expected_type.id()) {
                     case LogicalTypeId::UUID: {
-                        auto data_ptr = FlatVector::GetData<hugeint_t>(vector);
+                        auto data_ptr = CassFlatData<hugeint_t>(vector);
                         CassUuid uuid_val;
                         cass_value_get_uuid(value, &uuid_val);
                         char uuid_str[CASS_UUID_STRING_LENGTH];
@@ -367,68 +368,68 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                         if (UUID::FromCString(uuid_str, strlen(uuid_str), uuid_hugeint)) {
                             data_ptr[row_count] = uuid_hugeint;
                         } else {
-                            FlatVector::Validity(vector).SetInvalid(row_count);
+                            FlatVector::SetNull(vector, row_count, true);
                         }
                         break;
                     }
                     case LogicalTypeId::TIMESTAMP_TZ: {
-                        auto data_ptr = FlatVector::GetData<timestamp_t>(vector);
+                        auto data_ptr = CassFlatData<timestamp_t>(vector);
                         cass_int64_t timestamp_ms;
                         cass_value_get_int64(value, &timestamp_ms);
                         data_ptr[row_count] = timestamp_t(timestamp_ms * 1000);
                         break;
                     }
                     case LogicalTypeId::DOUBLE: {
-                        auto data_ptr = FlatVector::GetData<double>(vector);
+                        auto data_ptr = CassFlatData<double>(vector);
                         cass_double_t double_val;
                         cass_value_get_double(value, &double_val);
                         data_ptr[row_count] = double_val;
                         break;
                     }
                     case LogicalTypeId::INTEGER: {
-                        auto data_ptr = FlatVector::GetData<int32_t>(vector);
+                        auto data_ptr = CassFlatData<int32_t>(vector);
                         cass_int32_t int_val;
                         cass_value_get_int32(value, &int_val);
                         data_ptr[row_count] = int_val;
                         break;
                     }
                     case LogicalTypeId::BIGINT: {
-                        auto data_ptr = FlatVector::GetData<int64_t>(vector);
+                        auto data_ptr = CassFlatData<int64_t>(vector);
                         cass_int64_t bigint_val;
                         cass_value_get_int64(value, &bigint_val);
                         data_ptr[row_count] = bigint_val;
                         break;
                     }
                     case LogicalTypeId::BOOLEAN: {
-                        auto data_ptr = FlatVector::GetData<bool>(vector);
+                        auto data_ptr = CassFlatData<bool>(vector);
                         cass_bool_t bool_val;
                         cass_value_get_bool(value, &bool_val);
                         data_ptr[row_count] = bool_val;
                         break;
                     }
                     case LogicalTypeId::FLOAT: {
-                        auto data_ptr = FlatVector::GetData<float>(vector);
+                        auto data_ptr = CassFlatData<float>(vector);
                         cass_float_t float_val;
                         cass_value_get_float(value, &float_val);
                         data_ptr[row_count] = float_val;
                         break;
                     }
                     case LogicalTypeId::SMALLINT: {
-                        auto data_ptr = FlatVector::GetData<int16_t>(vector);
+                        auto data_ptr = CassFlatData<int16_t>(vector);
                         cass_int16_t smallint_val;
                         cass_value_get_int16(value, &smallint_val);
                         data_ptr[row_count] = smallint_val;
                         break;
                     }
                     case LogicalTypeId::TINYINT: {
-                        auto data_ptr = FlatVector::GetData<int8_t>(vector);
+                        auto data_ptr = CassFlatData<int8_t>(vector);
                         cass_int8_t tinyint_val;
                         cass_value_get_int8(value, &tinyint_val);
                         data_ptr[row_count] = tinyint_val;
                         break;
                     }
                     case LogicalTypeId::DATE: {
-                        auto data_ptr = FlatVector::GetData<date_t>(vector);
+                        auto data_ptr = CassFlatData<date_t>(vector);
                         cass_uint32_t date_val;
                         cass_value_get_uint32(value, &date_val);
                         // Cassandra DATE is an unsigned day count with 2^31 = 1970-01-01
@@ -436,7 +437,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                         break;
                     }
                     case LogicalTypeId::TIME: {
-                        auto data_ptr = FlatVector::GetData<dtime_t>(vector);
+                        auto data_ptr = CassFlatData<dtime_t>(vector);
                         cass_int64_t time_val;
                         cass_value_get_int64(value, &time_val);
                         // Cassandra TIME is nanoseconds since midnight
@@ -444,7 +445,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                         break;
                     }
                     case LogicalTypeId::BLOB: {
-                        auto data_ptr = FlatVector::GetData<string_t>(vector);
+                        auto data_ptr = CassFlatData<string_t>(vector);
                         const cass_byte_t* bytes;
                         size_t bytes_size;
                         cass_value_get_bytes(value, &bytes, &bytes_size);
@@ -453,7 +454,7 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
                     }
                     case LogicalTypeId::VARCHAR:
                     default: {
-                        auto data_ptr = FlatVector::GetData<string_t>(vector);
+                        auto data_ptr = CassFlatData<string_t>(vector);
                         string string_val = CassandraTypeMapper::CassValueToString(value, false);
 
                         data_ptr[row_count] = StringVector::AddString(vector, string_val);
@@ -469,42 +470,64 @@ static void CassandraScanExecute(ClientContext &context, TableFunctionInput &dat
         gstate.finished = true;
     }
     
-    output.SetCardinality(row_count);
+    CassSetCardinality(output, row_count);
 }
 
-CassandraScanFunction::CassandraScanFunction() 
+// Optional connection parameters shared by cassandra_scan and cassandra_query
+static const vector<pair<string, LogicalType>> &ConnectionParameters() {
+    static const vector<pair<string, LogicalType>> parameters = {
+        {"contact_points", LogicalType::VARCHAR},
+        {"host", LogicalType::VARCHAR},
+        {"port", LogicalType::INTEGER},
+        {"username", LogicalType::VARCHAR},
+        {"password", LogicalType::VARCHAR},
+        {"ssl", LogicalType::BOOLEAN},
+        {"use_ssl", LogicalType::BOOLEAN},
+        {"certfile", LogicalType::VARCHAR},
+        {"userkey", LogicalType::VARCHAR},
+        {"usercert", LogicalType::VARCHAR},
+        {"client_id", LogicalType::VARCHAR},             // Astra client ID
+        {"client_secret", LogicalType::VARCHAR},         // Astra client secret
+        {"astra_host", LogicalType::VARCHAR},            // Astra host
+        {"astra_port", LogicalType::INTEGER},            // Astra port
+        {"astra_dc", LogicalType::VARCHAR},              // Astra datacenter
+        {"astra_ca_cert", LogicalType::VARCHAR},         // Astra CA cert
+        {"astra_client_cert", LogicalType::VARCHAR},     // Astra client cert
+        {"astra_client_key", LogicalType::VARCHAR},      // Astra client key
+        {"astra_ca_cert_b64", LogicalType::VARCHAR},     // Base64 encoded Astra CA cert
+        {"astra_client_cert_b64", LogicalType::VARCHAR}, // Base64 encoded Astra client cert
+        {"astra_client_key_b64", LogicalType::VARCHAR},  // Base64 encoded Astra client key
+        {"certfile_b64", LogicalType::VARCHAR},          // Base64 encoded SSL CA cert
+        {"usercert_b64", LogicalType::VARCHAR},          // Base64 encoded SSL user cert
+        {"userkey_b64", LogicalType::VARCHAR},           // Base64 encoded SSL private key
+    };
+    return parameters;
+}
+
+static void AddConnectionParameters(TableFunction &function) {
+#if CASSANDRA_DUCKDB_V2
+    // DuckDB 2.0 declares named parameters as typed keyword options; omitted ones are simply not passed
+    function.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+        for (auto &parameter : ConnectionParameters()) {
+            options.Add(Identifier(parameter.first), parameter.second);
+        }
+    });
+#else
+    for (auto &parameter : ConnectionParameters()) {
+        function.named_parameters[parameter.first] = parameter.second;
+    }
+#endif
+}
+
+CassandraScanFunction::CassandraScanFunction()
     : TableFunction("cassandra_scan", {LogicalType::VARCHAR}, CassandraScanExecute, CassandraScanBind, 
                     CassandraScanInitGlobal, nullptr) {
-    
-    named_parameters["contact_points"] = LogicalType::VARCHAR;
-    named_parameters["host"] = LogicalType::VARCHAR;
-    named_parameters["port"] = LogicalType::INTEGER;
-    named_parameters["username"] = LogicalType::VARCHAR;
-    named_parameters["password"] = LogicalType::VARCHAR;
-    named_parameters["ssl"] = LogicalType::BOOLEAN;
-    named_parameters["use_ssl"] = LogicalType::BOOLEAN;
-    named_parameters["certfile"] = LogicalType::VARCHAR;
-    named_parameters["userkey"] = LogicalType::VARCHAR;
-    named_parameters["usercert"] = LogicalType::VARCHAR;
-    named_parameters["client_id"] = LogicalType::VARCHAR;     // Astra client ID
-    named_parameters["client_secret"] = LogicalType::VARCHAR; // Astra client secret
-    named_parameters["astra_host"] = LogicalType::VARCHAR;    // Astra host
-    named_parameters["astra_port"] = LogicalType::INTEGER;    // Astra port
-    named_parameters["astra_dc"] = LogicalType::VARCHAR;      // Astra datacenter
-    named_parameters["astra_ca_cert"] = LogicalType::VARCHAR; // Astra CA cert
-    named_parameters["astra_client_cert"] = LogicalType::VARCHAR; // Astra client cert
-    named_parameters["astra_client_key"] = LogicalType::VARCHAR;  // Astra client key
-    named_parameters["astra_ca_cert_b64"] = LogicalType::VARCHAR; // Base64 encoded Astra CA cert
-    named_parameters["astra_client_cert_b64"] = LogicalType::VARCHAR; // Base64 encoded Astra client cert
-    named_parameters["astra_client_key_b64"] = LogicalType::VARCHAR;  // Base64 encoded Astra client key
-    named_parameters["certfile_b64"] = LogicalType::VARCHAR; // Base64 encoded SSL CA cert
-    named_parameters["usercert_b64"] = LogicalType::VARCHAR; // Base64 encoded SSL user cert
-    named_parameters["userkey_b64"] = LogicalType::VARCHAR;  // Base64 encoded SSL private key
+    AddConnectionParameters(*this);
 }
 
 // Custom query function implementation
 static unique_ptr<FunctionData> CassandraQueryBind(ClientContext &context, TableFunctionBindInput &input,
-                                                    vector<LogicalType> &return_types, vector<string> &names) {
+                                                    vector<LogicalType> &return_types, CassNameList &names) {
     auto bind_data = make_uniq<CassandraScanBindData>();
     
     if (input.inputs.empty()) {
@@ -519,7 +542,7 @@ static unique_ptr<FunctionData> CassandraQueryBind(ClientContext &context, Table
     
     // Parse named parameters for connection
     for (auto &kv : input.named_parameters) {
-        auto lower_key = StringUtil::Lower(kv.first);
+        auto lower_key = StringUtil::Lower(kv.first.c_str());
         if (lower_key == "contact_points" || lower_key == "host") {
             bind_data->config.contact_points = StringValue::Get(kv.second);
         } else if (lower_key == "port") {
@@ -596,7 +619,7 @@ static unique_ptr<FunctionData> CassandraQueryBind(ClientContext &context, Table
                 CassValueType column_type = cass_result_column_type(result, i);
                 
                 string col_name(column_name, name_length);
-                names.push_back(col_name);
+                names.emplace_back(col_name);
                 
                 // Map types properly - use CORRECT types for binding
                 LogicalType duckdb_type;
@@ -724,31 +747,7 @@ static unique_ptr<GlobalTableFunctionState> CassandraQueryInitGlobal(ClientConte
 CassandraQueryFunction::CassandraQueryFunction()
     : TableFunction("cassandra_query", {LogicalType::VARCHAR}, CassandraScanExecute, CassandraQueryBind,
                     CassandraQueryInitGlobal, nullptr) {
-    
-    named_parameters["contact_points"] = LogicalType::VARCHAR;
-    named_parameters["host"] = LogicalType::VARCHAR;
-    named_parameters["port"] = LogicalType::INTEGER;
-    named_parameters["username"] = LogicalType::VARCHAR;
-    named_parameters["password"] = LogicalType::VARCHAR;
-    named_parameters["ssl"] = LogicalType::BOOLEAN;
-    named_parameters["use_ssl"] = LogicalType::BOOLEAN;
-    named_parameters["certfile"] = LogicalType::VARCHAR;
-    named_parameters["userkey"] = LogicalType::VARCHAR;
-    named_parameters["usercert"] = LogicalType::VARCHAR;
-    named_parameters["client_id"] = LogicalType::VARCHAR;     // Astra client ID
-    named_parameters["client_secret"] = LogicalType::VARCHAR; // Astra client secret
-    named_parameters["astra_host"] = LogicalType::VARCHAR;    // Astra host
-    named_parameters["astra_port"] = LogicalType::INTEGER;    // Astra port
-    named_parameters["astra_dc"] = LogicalType::VARCHAR;      // Astra datacenter
-    named_parameters["astra_ca_cert"] = LogicalType::VARCHAR; // Astra CA cert
-    named_parameters["astra_client_cert"] = LogicalType::VARCHAR; // Astra client cert
-    named_parameters["astra_client_key"] = LogicalType::VARCHAR;  // Astra client key
-    named_parameters["astra_ca_cert_b64"] = LogicalType::VARCHAR; // Base64 encoded Astra CA cert
-    named_parameters["astra_client_cert_b64"] = LogicalType::VARCHAR; // Base64 encoded Astra client cert
-    named_parameters["astra_client_key_b64"] = LogicalType::VARCHAR;  // Base64 encoded Astra client key
-    named_parameters["certfile_b64"] = LogicalType::VARCHAR; // Base64 encoded SSL CA cert
-    named_parameters["usercert_b64"] = LogicalType::VARCHAR; // Base64 encoded SSL user cert
-    named_parameters["userkey_b64"] = LogicalType::VARCHAR;  // Base64 encoded SSL private key
+    AddConnectionParameters(*this);
 }
 
 } // namespace cassandra

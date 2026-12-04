@@ -2,12 +2,18 @@
 #include "duckdb/common/string_util.hpp"
 #include "cassandra_catalog.hpp"
 #include "../include/cassandra_scan.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/storage/table_storage_info.hpp"
 
 namespace duckdb {
 namespace cassandra {
 
 CassandraTableEntry::CassandraTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info, const CassandraTableRef &table_ref)
-    : TableCatalogEntry(catalog, schema, info), table_ref(table_ref) {
+    : TableCatalogEntry(catalog, schema, info), table_ref(table_ref)
+#if CASSANDRA_DUCKDB_V2
+      , columns(std::move(info.columns))
+#endif
+{
 }
 
 unique_ptr<BaseStatistics> CassandraTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
@@ -46,6 +52,12 @@ TableStorageInfo CassandraTableEntry::GetStorageInfo(ClientContext &context) {
 virtual_column_map_t CassandraTableEntry::GetVirtualColumns() const {
     return virtual_column_map_t();
 }
+
+#if CASSANDRA_DUCKDB_V2
+const ColumnList &CassandraTableEntry::GetColumns() const {
+    return columns;
+}
+#endif
 
 } // namespace cassandra
 } // namespace duckdb

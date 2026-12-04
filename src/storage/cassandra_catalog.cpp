@@ -2,6 +2,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "cassandra_schema_entry.hpp"
 #include "../include/cassandra_client.hpp"
+#include "../include/cassandra_duckdb_compat.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -36,13 +37,18 @@ optional_ptr<CatalogEntry> CassandraCatalog::CreateSchema(CatalogTransaction tra
         throw NotImplementedException("REPLACE not supported for CREATE KEYSPACE");
     }
 
-    auto keyspace_ref = CassandraKeyspaceRef{info.schema};
+#if CASSANDRA_DUCKDB_V2
+    auto schema_name = CassName(info.SchemaName());
+#else
+    auto schema_name = info.schema;
+#endif
+    auto keyspace_ref = CassandraKeyspaceRef{schema_name};
     
-    if (client->KeyspaceExists(info.schema)) {
+    if (client->KeyspaceExists(schema_name)) {
         if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
             return nullptr;
         }
-        throw CatalogException("Keyspace \"%s\" already exists", info.schema);
+        throw CatalogException("Keyspace \"%s\" already exists", schema_name);
     }
 
     client->CreateKeyspace(info, keyspace_ref);
@@ -112,7 +118,11 @@ SchemaCatalogEntry &CassandraCatalog::GetOrCreateSchema(const string &schema_nam
     
     auto keyspace_ref = client->GetKeyspace(keyspace_name);
     CreateSchemaInfo schema_info;
+#if CASSANDRA_DUCKDB_V2
+    schema_info.SetSchema(CASS_IDENT(schema_name));
+#else
     schema_info.schema = schema_name;
+#endif
     auto schema_entry = make_uniq<CassandraSchemaEntry>(*this, schema_info, keyspace_ref);
     auto &result = *schema_entry;
     schemas[schema_name] = std::move(schema_entry);
@@ -120,11 +130,16 @@ SchemaCatalogEntry &CassandraCatalog::GetOrCreateSchema(const string &schema_nam
 }
 
 void CassandraCatalog::DropSchema(ClientContext &context, DropInfo &info) {
-    if (!client->KeyspaceExists(info.name)) {
+#if CASSANDRA_DUCKDB_V2
+    auto keyspace_name = CassName(info.GetQualifiedName().Name());
+#else
+    auto keyspace_name = info.name;
+#endif
+    if (!client->KeyspaceExists(keyspace_name)) {
         if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
             return;
         }
-        throw CatalogException("Keyspace \"%s\" does not exist", info.name);
+        throw CatalogException("Keyspace \"%s\" does not exist", keyspace_name);
     }
 
     client->DropKeyspace(info);
@@ -184,7 +199,7 @@ bool CassandraCatalog::InMemory() {
 }
 
 string CassandraCatalog::GetDBPath() {
-    return GetName();
+    return CassName(GetName());
 }
 
 shared_ptr<CassandraClient> CassandraCatalog::GetSharedClient() const {
